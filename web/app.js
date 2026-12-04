@@ -207,7 +207,7 @@
       return;
     }
     box.innerHTML = "";
-    box.appendChild(el("h2", { id: "wallet-help-title", text: IS_MOBILE ? "📱 Playing on a phone" : "👛 You need a Gno.land wallet" }));
+    box.appendChild(el("h2", { id: "wallet-help-title", text: IS_MOBILE ? "Playing on a phone" : "You need a Gno.land wallet" }));
     if (IS_MOBILE) {
       box.appendChild(el("p", { text: "Adena is a browser extension on computers. On a phone, use the Adena app's built-in browser:" }));
       box.appendChild(el("ol", null, [
@@ -355,7 +355,7 @@
   function showState(title, text, retry) {
     var app = $("#app");
     app.innerHTML = "";
-    var card = el("section", { class: "card state" }, [
+    var card = el("section", { class: "card paper state" }, [
       el("h1", { text: title }),
       el("p", { text: text }),
     ]);
@@ -480,10 +480,10 @@
     t.appendChild(el("tr", null, cols.map(function (c) { return el("th", { text: c[0], class: c[1], scope: "col" }); })));
     list.forEach(function (s, i) {
       var cells = [
-        (["🥇", "🥈", "🥉"][i] || String(i + 1)), short(s.addr) + (s.addr === wallet.addr ? " (you)" : ""),
+        String(i + 1), short(s.addr) + (s.addr === wallet.addr ? " (you)" : ""),
         String(s.wins), String(s.played), String(s.caughtLiars), String(s.caught), gnot(s.earned),
       ];
-      t.appendChild(el("tr", null, cells.map(function (c, k) { return el("td", { text: c, class: cols[k][1], title: k === 1 ? s.addr : null }); })));
+      t.appendChild(el("tr", null, cells.map(function (c, k) { return el("td", { text: c, class: k === 0 ? "rank r" + (i + 1) : cols[k][1], title: k === 1 ? s.addr : null }); })));
     });
     box.innerHTML = "";
     box.appendChild(t);

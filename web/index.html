@@ -12,18 +12,20 @@
   <meta property="og:site_name" content="Liar's Dice · Gnome Tavern">
   <meta property="og:title" content="Liar's Dice — bluff, bid and call the liar, on-chain">
   <meta property="og:description" content="The classic tavern dice game on Gno.land. Your dice stay hidden thanks to commit-reveal, the realm checks every die.">
-  <meta property="og:url" content="https://jngsan.github.io/test01/">
-  <meta property="og:image" content="https://jngsan.github.io/test01/og.png">
+  <meta property="og:url" content="https://jngsan.github.io/Gnome-Tavern-Hackathon/">
+  <meta property="og:image" content="https://jngsan.github.io/Gnome-Tavern-Hackathon/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Liar's Dice title with two dice on a dark wooden tavern background">
   <meta name="twitter:card" content="summary_large_image">
+  <link rel="preload" href="fonts/pirata-one-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/alegreya-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="#/">
-      <span class="brand-dice" aria-hidden="true">🎲</span>
+      <img class="brand-dice" src="favicon.svg" alt="" width="34" height="34">
       <span><b>Liar's Dice</b><small>at the Gnome Tavern</small></span>
     </a>
     <div class="wallet">
@@ -42,7 +44,7 @@
 
   <main id="app" tabindex="-1">
     <section class="loading" aria-busy="true">Pouring the ale…</section>
-    <noscript><section class="card state"><h1>JavaScript needed</h1><p>Liar's Dice runs in your browser: please enable JavaScript to play.</p></section></noscript>
+    <noscript><section class="card paper state"><h1>JavaScript needed</h1><p>Liar's Dice runs in your browser: please enable JavaScript to play.</p></section></noscript>
   </main>
 
   <footer class="foot">
@@ -50,24 +52,24 @@
     <nav aria-label="Footer">
       <a href="#/rules">Rules</a>
       <a id="realm-link" target="_blank" rel="noopener">View the realm on Gno.land ↗</a>
-      <a href="https://github.com/jngsan/test01" target="_blank" rel="noopener">Source code ↗</a>
+      <a href="https://github.com/jngsan/Gnome-Tavern-Hackathon" target="_blank" rel="noopener">Source code ↗</a>
     </nav>
   </footer>
 
   <template id="tpl-home">
     <section class="hero">
-      <div>
-        <h1>Bluff. Bid. Call the liar.</h1>
+      <div class="hero-copy">
+        <h1>Bluff. Bid.<br>Call the liar.</h1>
         <p>The classic tavern dice game, played for real on Gno.land. Your dice are hidden from everyone,
           including the blockchain, until someone shouts <b>liar!</b></p>
       </div>
       <div class="hero-dice" aria-hidden="true" id="hero-dice"></div>
     </section>
 
-    <section class="card help hidden" id="wallet-help" aria-labelledby="wallet-help-title"></section>
+    <section class="card board help hidden" id="wallet-help" aria-labelledby="wallet-help-title"></section>
 
     <section class="grid">
-      <div class="card">
+      <div class="card paper slip">
         <h2 id="create-title">Open a table</h2>
         <form id="create" class="form" aria-labelledby="create-title">
           <label>Table name <input name="name" maxlength="32" value="Gnome table" pattern="[A-Za-z0-9 '!.\-]{1,32}" title="Letters, digits, spaces and - ' ! . (32 max)" autocomplete="off" required></label>
@@ -91,20 +93,20 @@
         </form>
       </div>
 
-      <div class="card">
+      <div class="card board">
         <h2>Tables</h2>
         <div id="lists"><p class="muted">Loading tables…</p></div>
       </div>
     </section>
 
-    <section class="card">
-      <h2>🏆 Hall of fame</h2>
+    <section class="card board fame">
+      <h2>Hall of fame</h2>
       <div id="board"><p class="muted">Loading…</p></div>
     </section>
   </template>
 
   <template id="tpl-rules">
-    <section class="card prose">
+    <section class="card paper prose">
       <h1>How to play</h1>
       <ol>
         <li><b>Roll.</b> At the start of every round, each gnome locks in a secret (one click). Your dice come from it, so only you can see them.</li>
@@ -148,17 +150,17 @@
         <div id="g-table" class="table" role="list" aria-label="Seats at the table"></div>
       </div>
       <div class="grid">
-        <div class="card" id="g-hand-card">
+        <div class="card paper" id="g-hand-card">
           <h2>Your hand</h2>
           <div id="g-hand"></div>
           <div id="g-actions" class="actions"></div>
         </div>
-        <div class="card">
+        <div class="card board">
           <h2>Bids this round</h2>
           <ol id="g-bids" class="bids"></ol>
         </div>
       </div>
-      <div class="card">
+      <div class="card board">
         <h2>History</h2>
         <div id="g-history"></div>
       </div>
