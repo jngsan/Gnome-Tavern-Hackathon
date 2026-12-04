@@ -17,7 +17,7 @@ def sh(args, stdin=None):
 
 def call(key, func, *args, send=None, expect_fail=None):
     cmd = ["gnokey", "maketx", "call", "-pkgpath", REALM, "-func", func,
-           "-gas-fee", "1000000ugnot", "-gas-wanted", "50000000",
+           "-gas-fee", os.environ.get("FEE", "1000000ugnot"), "-gas-wanted", os.environ.get("GAS", "50000000"),
            "-broadcast", "-chainid", CHAIN, "-remote", RPC,
            "-home", HOME, "-insecure-password-stdin"]
     for a in args:
@@ -138,7 +138,7 @@ def main():
     assert g["pot"] == 0
     lb = qeval("LeaderboardJSON()")
     assert lb[0]["addr"] == ADDR[names[w]] and lb[0]["wins"] >= 1, lb
-    html = urllib.request.urlopen("http://127.0.0.1:8888/r/tavern/liarsdice:game/%d" % gid).read().decode()
+    html = urllib.request.urlopen(os.environ.get("GNOWEB", "http://127.0.0.1:8888") + "/" + REALM.replace("gno.land/", "") + ":game/%d" % gid).read().decode()
     assert "wins" in html, "gnoweb page should announce the winner"
     print("ALL CHAIN E2E CHECKS PASSED")
 

@@ -23,7 +23,7 @@ class H(SimpleHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         key, msg = body["key"], body["msg"]
         cmd = ["gnokey", "maketx", "call", "-pkgpath", msg["pkg_path"], "-func", msg["func"],
-               "-gas-fee", "1000000ugnot", "-gas-wanted", "50000000", "-broadcast",
+               "-gas-fee", os.environ.get("FEE", "1000000ugnot"), "-gas-wanted", os.environ.get("GAS", "50000000"), "-broadcast",
                "-chainid", CHAIN, "-remote", RPC, "-home", HOME, "-insecure-password-stdin"]
         for a in msg.get("args") or []:
             cmd += ["-args", a]

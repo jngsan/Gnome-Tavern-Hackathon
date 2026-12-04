@@ -6,7 +6,8 @@ Liar's Dice (Perudo) is *the* tavern dice game: every player hides their dice, t
 
 - **Realm:** `realm/liarsdice` (Gno, 100% of the game logic)
 - **Web app:** `web/` (static HTML/JS, Adena wallet, no backend)
-- **Live:** see [Deployment](#deployment)
+- **Play:** https://jngsan.github.io/test01/
+- **Realm on Onyx (onyx-1):** [`gno.land/r/g1hjjn0nfavfc669syed24yh2wwqvdqz0drqdne4/liarsdice`](https://onyx.testnets.gno.land/r/g1hjjn0nfavfc669syed24yh2wwqvdqz0drqdne4/liarsdice)
 
 ![Your turn](docs/img/bidding.png)
 
@@ -80,7 +81,7 @@ python3 tests/e2e/sign_server.py web 8080 &   # test stand-in for Adena
 python3 tests/e2e/ui_e2e.py shots/
 ```
 
-Both end-to-end suites pass: every round, the faces the realm recomputed at the reveal were identical to the ones each player's client had derived locally.
+Both end-to-end suites pass, locally and against the deployed realm on Onyx: every round, the faces the realm recomputed at the reveal were identical to the ones each player's client had derived locally.
 
 ## Deployment
 

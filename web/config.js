@@ -3,7 +3,7 @@
 window.LD_CONFIG = {
   rpc: "https://rpc.onyx.testnets.gno.land:443",
   chainId: "onyx-1",
-  realm: "gno.land/r/REPLACE_WITH_DEPLOYER_ADDRESS/liarsdice",
+  realm: "gno.land/r/g1hjjn0nfavfc669syed24yh2wwqvdqz0drqdne4/liarsdice",
   gnoweb: "https://onyx.testnets.gno.land",
   faucet: "https://faucet.gno.land",
   // Onyx's minimum gas price is 1ugnot per 1000 gas.

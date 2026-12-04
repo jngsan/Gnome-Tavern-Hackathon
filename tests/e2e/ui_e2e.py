@@ -4,7 +4,7 @@ signing with local keys instead of Adena. Takes screenshots along the way."""
 import os, re, sys, time, subprocess
 from playwright.sync_api import sync_playwright
 
-BASE = "http://127.0.0.1:8080/index.html?rpc=http://127.0.0.1:26657&chainId=dev&realm=gno.land/r/tavern/liarsdice&gnoweb=http://127.0.0.1:8888"
+BASE = os.environ.get("BASE", "http://127.0.0.1:8080/index.html?rpc=http://127.0.0.1:26657&chainId=dev&realm=gno.land/r/tavern/liarsdice&gnoweb=http://127.0.0.1:8888")
 SHOTS = sys.argv[1] if len(sys.argv) > 1 else "/tmp/shots"
 os.makedirs(SHOTS, exist_ok=True)
 CHROME = os.environ.get("CHROME") or None
