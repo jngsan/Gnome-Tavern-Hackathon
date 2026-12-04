@@ -1,0 +1,694 @@
+// Liar's Dice — web client for the gno.land realm.
+// Reads state with vm/qeval (no wallet needed), sends transactions with Adena.
+// Each round's secret is generated and kept in this browser (localStorage):
+// only its sha256 goes on-chain until the reveal.
+(function () {
+  "use strict";
+
+  // ---------------------------------------------------------------- config
+  var params = new URLSearchParams(location.search);
+  var CFG = Object.assign({}, window.LD_CONFIG || {});
+  ["rpc", "chainId", "realm", "gnoweb", "faucet"].forEach(function (k) {
+    if (params.get(k)) CFG[k] = params.get(k);
+  });
+  CFG.rpc = CFG.rpc.replace(/\/+$/, "");
+  var POLL_MS = 3000;
+
+  // ---------------------------------------------------------------- helpers
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function el(tag, attrs, children) {
+    var e = document.createElement(tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) {
+      if (k === "class") e.className = attrs[k];
+      else if (k === "text") e.textContent = attrs[k];
+      else if (k === "html") e.innerHTML = attrs[k];
+      else if (k.slice(0, 2) === "on") e.addEventListener(k.slice(2), attrs[k]);
+      else if (attrs[k] !== false && attrs[k] != null) e.setAttribute(k, attrs[k]);
+    });
+    (children || []).forEach(function (c) { if (c != null) e.appendChild(typeof c === "string" ? document.createTextNode(c) : c); });
+    return e;
+  }
+  function short(a) { return a ? a.slice(0, 8) + "…" + a.slice(-4) : ""; }
+  function gnot(u) {
+    if (!u) return "free";
+    var v = u / 1e6;
+    return (Math.round(v * 1e6) / 1e6) + " GNOT";
+  }
+  function utf8Hex(s) {
+    var bytes = new TextEncoder().encode(s), out = "";
+    for (var i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, "0");
+    return out;
+  }
+  function b64ToUtf8(b64) {
+    var bin = atob(b64.replace(/-/g, "+").replace(/_/g, "/"));
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+  function sha256Hex(str) {
+    return crypto.subtle.digest("SHA-256", new TextEncoder().encode(str)).then(function (buf) {
+      return Array.from(new Uint8Array(buf)).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+    });
+  }
+  // Same formula as RollDice in the realm.
+  function rollDice(seed, secret, n) {
+    return crypto.subtle.digest("SHA-256", new TextEncoder().encode(seed + ":" + secret)).then(function (buf) {
+      var b = new Uint8Array(buf), faces = [];
+      for (var i = 0; i < n; i++) faces.push(((b[2 * i] << 8) | b[2 * i + 1]) % 6 + 1);
+      return faces;
+    });
+  }
+  function randomSecret() {
+    var b = new Uint8Array(32);
+    crypto.getRandomValues(b);
+    return Array.from(b).map(function (x) { return x.toString(16).padStart(2, "0"); }).join("");
+  }
+  function die(face, extra) {
+    var d = el("span", { class: "die f" + face + (extra ? " " + extra : ""), title: String(face), "aria-label": "die showing " + face });
+    for (var i = 0; i < 9; i++) d.appendChild(el("i"));
+    return d;
+  }
+
+  var toastTimer;
+  function toast(msg, isErr, ms) {
+    var t = $("#toast");
+    t.textContent = msg;
+    t.className = "toast" + (isErr ? " err" : "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.className = "toast hidden"; }, ms || (isErr ? 7000 : 3500));
+  }
+
+  // ---------------------------------------------------------------- chain reads
+  var netOk = null;
+  function qeval(expr) {
+    var url = CFG.rpc + "/abci_query?path=%22vm%2Fqeval%22&data=0x" + utf8Hex(CFG.realm + "." + expr);
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error("RPC HTTP " + r.status);
+      return r.json();
+    }).then(function (j) {
+      if (j.error) throw new Error(j.error.message || "RPC error");
+      var resp = (j.result && j.result.response) || {};
+      var base = resp.ResponseBase || resp;
+      if (base.Error) throw new Error(base.Log || "query failed");
+      if (!base.Data) throw new Error("empty response");
+      var raw = b64ToUtf8(base.Data).trim();
+      var m = raw.match(/^\("([\s\S]*)" string\)$/);
+      if (!m) throw new Error("unexpected response: " + raw.slice(0, 80));
+      // Go-quoted string -> JSON string (our payload is plain ASCII JSON)
+      setNet(true);
+      return JSON.parse(JSON.parse('"' + m[1] + '"'));
+    }).catch(function (e) { setNet(false); throw e; });
+  }
+  function setNet(ok) {
+    if (netOk === ok) return;
+    netOk = ok;
+    var n = $("#net");
+    n.textContent = (CFG.chainId || "chain") + (ok ? " ●" : " offline");
+    n.className = "pill " + (ok ? "ok" : "bad");
+  }
+
+  // ---------------------------------------------------------------- wallet
+  var wallet = {
+    addr: null,
+    available: function () { return !!(window.LD_TEST_WALLET || window.adena); },
+    connect: function () {
+      if (window.LD_TEST_WALLET) {
+        return window.LD_TEST_WALLET.connect().then(function (a) { wallet.addr = a; return a; });
+      }
+      if (!window.adena) {
+        toast("Install the Adena wallet extension (adena.app), then reload.", true);
+        return Promise.reject(new Error("no wallet"));
+      }
+      return window.adena.AddEstablish("Liar's Dice").then(function () {
+        return window.adena.GetAccount();
+      }).then(function (res) {
+        if (!res || res.status !== "success") throw new Error((res && res.message) || "Adena refused the connection");
+        wallet.addr = res.data.address;
+        if (res.data.chainId && res.data.chainId !== CFG.chainId && window.adena.SwitchNetwork) {
+          return window.adena.SwitchNetwork(CFG.chainId).then(function () { return wallet.addr; });
+        }
+        return wallet.addr;
+      });
+    },
+    call: function (func, args, sendUgnot) {
+      var msg = {
+        type: "/vm.m_call",
+        value: {
+          caller: wallet.addr,
+          send: sendUgnot ? sendUgnot + "ugnot" : "",
+          pkg_path: CFG.realm,
+          func: func,
+          args: args.map(String),
+        },
+      };
+      var req = { messages: [msg], gasFee: CFG.gasFee, gasWanted: CFG.gasWanted, memo: "" };
+      var p = window.LD_TEST_WALLET ? window.LD_TEST_WALLET.doContract(req) : window.adena.DoContract(req);
+      return p.then(function (res) {
+        if (!res || res.status !== "success") {
+          var detail = res && (res.message || (res.data && (res.data.log || res.data.message)));
+          throw new Error(cleanErr(detail || "transaction failed"));
+        }
+        return res;
+      });
+    },
+  };
+  function cleanErr(s) {
+    s = String(s);
+    var m = s.match(/(?:panic|Exception|msg):?\s*([^\n]+)/i);
+    return (m ? m[1] : s).slice(0, 240);
+  }
+
+  function cliCmd(func, args, send) {
+    var s = "gnokey maketx call -pkgpath " + CFG.realm + " -func " + func;
+    args.forEach(function (a) { s += " -args " + JSON.stringify(String(a)); });
+    if (send) s += " -send " + send + "ugnot";
+    s += " -gas-fee " + CFG.gasFee + "ugnot -gas-wanted " + CFG.gasWanted +
+      " -broadcast -chainid " + CFG.chainId + " -remote " + CFG.rpc + " YOURKEY";
+    return s;
+  }
+
+  var busy = false;
+  function act(label, func, args, send) {
+    if (busy) return Promise.resolve();
+    var go = wallet.addr ? Promise.resolve() : wallet.connect().then(showMe);
+    busy = true;
+    document.body.classList.add("busy");
+    return go.then(function () {
+      toast(label + " — confirm in your wallet…", false, 60000);
+      return wallet.call(func, args, send);
+    }).then(function (res) {
+      toast(label + " ✓");
+      return res;
+    }).catch(function (e) {
+      toast(label + " failed: " + e.message, true);
+      throw e;
+    }).finally(function () {
+      busy = false;
+      document.body.classList.remove("busy");
+      refresh();
+    });
+  }
+
+  function showMe() {
+    var me = $("#me");
+    me.textContent = "🧙 " + short(wallet.addr);
+    me.title = wallet.addr;
+    me.classList.remove("hidden");
+    $("#connect").classList.add("hidden");
+    refresh();
+  }
+
+  // ---------------------------------------------------------------- secrets
+  function secretKey(gameId, round) {
+    return ["ld", CFG.realm, gameId, round, wallet.addr].join("|");
+  }
+  function getSecret(gameId, round) {
+    try { return localStorage.getItem(secretKey(gameId, round)); } catch (e) { return memSecrets[secretKey(gameId, round)]; }
+  }
+  var memSecrets = {};
+  function ensureSecret(gameId, round) {
+    var s = getSecret(gameId, round);
+    if (s) return s;
+    s = randomSecret();
+    try { localStorage.setItem(secretKey(gameId, round), s); } catch (e) { memSecrets[secretKey(gameId, round)] = s; }
+    return s;
+  }
+
+  // ---------------------------------------------------------------- routing
+  var route = { name: "home" };
+  var pollTimer = null;
+  var lastSig = "";
+  function parseRoute() {
+    var h = location.hash.replace(/^#/, "");
+    var m = h.match(/^\/game\/(\d+)/);
+    if (m) return { name: "game", id: +m[1] };
+    if (h === "/rules") return { name: "rules" };
+    return { name: "home" };
+  }
+  function mount(tplId) {
+    var app = $("#app");
+    app.innerHTML = "";
+    app.appendChild($(tplId).content.cloneNode(true));
+  }
+  function onRoute() {
+    route = parseRoute();
+    lastSig = "";
+    ui = { qty: null, face: null };
+    if (route.name === "home") { mount("#tpl-home"); initHome(); }
+    else if (route.name === "rules") { mount("#tpl-rules"); }
+    else { mount("#tpl-game"); }
+    refresh();
+  }
+  function refresh() {
+    clearTimeout(pollTimer);
+    var p = route.name === "home" ? loadHome() : route.name === "game" ? loadGame(route.id) : Promise.resolve();
+    p.catch(function (e) { console.warn(e); }).finally(function () {
+      pollTimer = setTimeout(refresh, POLL_MS);
+    });
+  }
+
+  // ---------------------------------------------------------------- home
+  function initHome() {
+    var hd = $("#hero-dice");
+    [6, 1, 4].forEach(function (f, i) {
+      var d = die(f, "roll");
+      d.style.setProperty("--s", "56px");
+      d.style.setProperty("--r", [(-12), 8, (-4)][i] + "deg");
+      hd.appendChild(d);
+    });
+    $("#create").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      var f = ev.target;
+      var stake = Math.round(parseFloat(f.stake.value || "0") * 1e6);
+      if (!(stake >= 0)) { toast("Invalid stake", true); return; }
+      var before = null;
+      var getMine = wallet.addr ? qeval("PlayerJSON(\"" + wallet.addr + "\")").catch(function () { return null; }) : Promise.resolve(null);
+      getMine.then(function (pj) {
+        before = pj ? pj.active : [];
+        return act("Opening the table", "NewGame", [f.name.value.trim() || "Gnome table", f.maxPlayers.value, f.startDice.value, f.timeoutSec.value], stake);
+      }).then(function () {
+        return qeval("PlayerJSON(\"" + wallet.addr + "\")");
+      }).then(function (pj) {
+        var ids = (pj.active || []).filter(function (x) { return (before || []).indexOf(x) < 0; });
+        var id = ids.length ? Math.max.apply(null, ids) : Math.max.apply(null, pj.active || [0]);
+        if (id) location.hash = "#/game/" + id;
+      }).catch(function () {});
+    });
+  }
+
+  function loadHome() {
+    return Promise.all([qeval("ListJSON(50)"), qeval("LeaderboardJSON()")]).then(function (r) {
+      if (route.name !== "home") return;
+      var sig = JSON.stringify(r) + wallet.addr;
+      if (sig === lastSig) return;
+      lastSig = sig;
+      renderLists(r[0]);
+      renderBoard(r[1]);
+    }).catch(function (e) {
+      var l = $("#lists");
+      if (l) l.innerHTML = '<p class="muted">Could not reach ' + CFG.rpc + " (" + e.message + ").</p>";
+      throw e;
+    });
+  }
+
+  function seated(g) {
+    return wallet.addr && g.players.some(function (p) { return p.addr === wallet.addr; });
+  }
+
+  function renderLists(games) {
+    var mine = [], open = [], live = [], done = [];
+    games.forEach(function (g) {
+      var running = ["commit", "bidding", "reveal"].indexOf(g.phase) >= 0;
+      if ((running || g.phase === "lobby") && seated(g)) mine.push(g);
+      else if (g.phase === "lobby") open.push(g);
+      else if (running) live.push(g);
+      else if (g.phase === "finished" && done.length < 8) done.push(g);
+    });
+    var box = $("#lists");
+    box.innerHTML = "";
+    function section(title, list, empty, btn) {
+      box.appendChild(el("h3", { text: title }));
+      if (!list.length) { box.appendChild(el("p", { class: "muted", text: empty })); return; }
+      var ul = el("ul", { class: "list" });
+      list.forEach(function (g) {
+        var sub = g.players.length + "/" + g.maxPlayers + " gnomes · " + g.startDice + " dice · " + gnot(g.stake);
+        if (g.phase !== "lobby") sub = "round " + g.round + " · " + g.phase + " · pot " + gnot(g.pot);
+        if (g.phase === "finished") sub = g.winner >= 0 ? "won by " + short(g.players[g.winner].addr) : "no winner";
+        ul.appendChild(el("li", null, [
+          el("div", { class: "info" }, [
+            el("a", { href: "#/game/" + g.id, text: "#" + g.id + " " + g.name }),
+            el("small", { text: sub }),
+          ]),
+          btn(g),
+        ]));
+      });
+      box.appendChild(ul);
+    }
+    var openBtn = function (g) { return el("a", { class: "btn small", href: "#/game/" + g.id, text: "Open" }); };
+    if (wallet.addr) section("Your tables", mine, "You're not seated anywhere yet.", function (g) {
+      return el("a", { class: "btn small primary", href: "#/game/" + g.id, text: g.phase === "lobby" ? "Lobby" : "Play" });
+    });
+    section("Open tables", open, "No open table. Open one!", function (g) {
+      return el("button", {
+        class: "btn small primary", text: g.stake ? "Join · " + gnot(g.stake) : "Join",
+        onclick: function () {
+          act("Joining table #" + g.id, "Join", [g.id], g.stake).then(function () { location.hash = "#/game/" + g.id; }).catch(function () {});
+        },
+      });
+    });
+    section("Games in progress", live, "None right now.", openBtn);
+    if (done.length) section("Recent results", done, "", openBtn);
+  }
+
+  function renderBoard(list) {
+    var box = $("#board");
+    if (!list.length) { box.innerHTML = '<p class="muted">No game finished yet. Be the first legend.</p>'; return; }
+    var t = el("table", { class: "lb" });
+    t.appendChild(el("tr", null, ["#", "Gnome", "Wins", "Played", "Liars caught", "Caught lying", "Won"].map(function (h) { return el("th", { text: h }); })));
+    list.forEach(function (s, i) {
+      t.appendChild(el("tr", null, [
+        (["🥇", "🥈", "🥉"][i] || String(i + 1)), short(s.addr) + (s.addr === wallet.addr ? " (you)" : ""),
+        String(s.wins), String(s.played), String(s.caughtLiars), String(s.caught), gnot(s.earned),
+      ].map(function (c) { return el("td", { text: c }); })));
+    });
+    box.innerHTML = "";
+    box.appendChild(t);
+  }
+
+  // ---------------------------------------------------------------- game
+  var ui = { qty: null, face: null };
+  var clockOffset = 0; // chain time - local time (seconds)
+  var countdownTimer = null;
+  var current = null;
+
+  function loadGame(id) {
+    return qeval("GameJSON(" + id + ")").then(function (g) {
+      if (route.name !== "game" || route.id !== id) return;
+      if (!g) { $("#app").innerHTML = '<section class="card"><h2>No such table</h2><a href="#/">Back to the tavern</a></section>'; return; }
+      clockOffset = g.now - Date.now() / 1000;
+      var sig = JSON.stringify(g, function (k, v) { return k === "now" ? undefined : v; }) + wallet.addr;
+      if (sig === lastSig) return;
+      lastSig = sig;
+      current = g;
+      return renderGame(g);
+    });
+  }
+
+  function mySeat(g) {
+    if (!wallet.addr) return -1;
+    for (var i = 0; i < g.players.length; i++) if (g.players[i].addr === wallet.addr) return i;
+    return -1;
+  }
+  function alive(p) { return !p.eliminated && p.dice > 0; }
+  function running(g) { return ["commit", "bidding", "reveal"].indexOf(g.phase) >= 0; }
+  function secsLeft(g) { return Math.round(g.deadline - (Date.now() / 1000 + clockOffset)); }
+
+  function renderGame(g) {
+    var seat = mySeat(g);
+    var me = seat >= 0 ? g.players[seat] : null;
+    document.title = "Liar's Dice · #" + g.id + " " + g.name;
+    $("#g-title").textContent = "#" + g.id + " " + g.name;
+    var meta = $("#g-meta");
+    meta.innerHTML = "";
+    [
+      g.phase === "lobby" ? "Lobby" : g.phase === "finished" ? "Finished" : g.phase === "cancelled" ? "Cancelled" : "Round " + g.round + " · " + g.phase,
+      "Stake " + gnot(g.stake), g.phase === "finished" && g.stake ? "Pot paid out" : "Pot " + gnot(g.pot), g.diceInPlay + " dice on the table", "Timeout " + g.timeoutSec + "s",
+    ].forEach(function (t) { meta.appendChild(el("span", { class: "pill", text: t })); });
+
+    renderTable(g, seat);
+    renderBids(g);
+    $("#g-hand-card").parentNode.classList.toggle("hidden", g.phase === "finished" || g.phase === "cancelled");
+    renderHistory(g);
+    renderBanner(g, seat);
+    return renderHand(g, seat, me).then(function (hand) { renderActions(g, seat, me, hand); });
+  }
+
+  function renderBanner(g, seat) {
+    var b = $("#g-banner");
+    var me = seat >= 0 ? g.players[seat] : null;
+    var txt = "", cls = "banner";
+    if (g.phase === "lobby") txt = "Waiting for gnomes: " + g.players.length + "/" + g.maxPlayers + " seated." + (seat < 0 ? " Join the table!" : g.creator === wallet.addr ? " Start when everyone is here." : " Waiting for the host to start.");
+    else if (g.phase === "cancelled") txt = "This table was cancelled. Stakes were refunded.";
+    else if (g.phase === "finished") {
+      cls += " win";
+      txt = g.winner >= 0 ? (g.winner === seat ? "👑 You win" + (g.stake ? " the pot of " + gnot(g.stake * g.players.length) : "") + "!" : "👑 " + short(g.players[g.winner].addr) + " wins the game.") : "Nobody won. Stakes were refunded.";
+    } else if (!me || !alive(me)) txt = me ? "You're out. Watch the gnomes finish it." : "You're watching this game.";
+    else if (g.phase === "commit") {
+      if (!me.committed) { cls += " turn"; txt = "🎲 New round! Roll your dice to lock in your secret."; }
+      else txt = "Your dice are rolled. Waiting for the other gnomes to roll…";
+    } else if (g.phase === "bidding") {
+      if (g.turn === seat) { cls += " turn"; txt = g.bids.length ? "🎯 Your turn: raise the bid or call LIAR!" : "🎯 Your turn: open the bidding."; }
+      else txt = "Waiting for " + short(g.players[g.turn].addr) + " to play…";
+    } else if (g.phase === "reveal") {
+      var c = g.players[g.challenger];
+      if (!me.revealed) { cls += " turn"; txt = "🗣 " + (g.challenger === seat ? "You" : short(c.addr)) + " called LIAR! Reveal your dice."; }
+      else txt = "Dice revealed. Waiting for the others…";
+    }
+    b.className = cls;
+    b.textContent = txt;
+    document.title = (cls.indexOf("turn") >= 0 ? "● Your move — " : "") + "Liar's Dice · #" + g.id;
+  }
+
+  function renderTable(g, seat) {
+    var t = $("#g-table");
+    t.innerHTML = "";
+    var avatars = ["🧙", "🧝", "🧌", "🧚", "🧞", "🧛"];
+    g.players.forEach(function (p, i) {
+      var cls = "seat";
+      if (i === seat) cls += " me";
+      if (!alive(p)) cls += " out";
+      if ((g.phase === "bidding" && g.turn === i) || (g.phase === "lobby" && false)) cls += " turn";
+      var cups = el("div", { class: "cups" });
+      for (var k = 0; k < p.dice; k++) cups.appendChild(el("span", { class: "cup", title: "hidden die" }));
+      var status = "";
+      if (p.eliminated) status = p.forfeited ? "💤 removed" : "☠️ out of dice";
+      else if (g.phase === "finished" && g.winner === i) status = "👑 winner";
+      else if (g.phase === "commit") status = p.committed ? "✅ rolled" : "⏳ rolling…";
+      else if (g.phase === "bidding" && g.turn === i) status = "🎯 thinking…";
+      else if (g.phase === "reveal") status = p.revealed ? "👁 revealed" : "⏳ revealing…";
+      else if (g.phase === "lobby" && p.addr === g.creator) status = "🍺 host";
+      var lastBid = null;
+      g.bids.forEach(function (b) { if (b.seat === i) lastBid = b; });
+      if (g.phase === "bidding" && lastBid && g.turn !== i) status = "said " + lastBid.qty + " × " + lastBid.face;
+      t.appendChild(el("div", { class: cls }, [
+        el("div", { class: "avatar", text: avatars[i % avatars.length] }),
+        el("div", { class: "who", text: short(p.addr), title: p.addr }),
+        cups,
+        el("div", { class: "status", text: status }),
+      ]));
+    });
+  }
+
+  function renderBids(g) {
+    var ol = $("#g-bids");
+    ol.innerHTML = "";
+    if (!g.bids.length) { ol.appendChild(el("li", { class: "muted", text: g.phase === "bidding" ? "No bid yet." : "—" })); return; }
+    g.bids.forEach(function (b) {
+      ol.appendChild(el("li", null, [short(g.players[b.seat].addr) + ": " + b.qty + " ×", die(b.face)]));
+    });
+  }
+
+  function renderHistory(g) {
+    var box = $("#g-history");
+    box.innerHTML = "";
+    if (!g.history || !g.history.length) { box.appendChild(el("p", { class: "muted", text: "No round played yet." })); return; }
+    g.history.slice().reverse().forEach(function (o) {
+      var r = el("div", { class: "round" });
+      if (o.kind === "challenge") {
+        var lie = o.loser === o.bid.seat;
+        r.appendChild(el("div", null, [
+          el("b", { text: "Round " + o.round + ": " }),
+          short(g.players[o.challenger].addr) + " called liar on " + o.bid.qty + " × ",
+          die(o.bid.face), " by " + short(g.players[o.bid.seat].addr) + ". ",
+          el("b", { text: o.count + " found, " + (lie ? "it was a lie!" : "the bid was true.") }),
+          " " + short(g.players[o.loser].addr) + " loses a die.",
+        ]));
+        o.seats.forEach(function (s, k) {
+          var row = el("div", { class: "faces-row" }, [el("code", { text: short(g.players[s].addr) })]);
+          o.faces[k].forEach(function (f) {
+            row.appendChild(die(f, (f === o.bid.face || (f === 1 && o.bid.face !== 1)) ? "hit" : ""));
+          });
+          r.appendChild(row);
+        });
+      } else {
+        r.appendChild(el("div", null, [
+          el("b", { text: "Round " + o.round + ": " }),
+          o.out.map(function (s) { return short(g.players[s].addr); }).join(", ") + (o.kind === "timeout" ? " removed for stalling." : " gave up."),
+        ]));
+      }
+      box.appendChild(r);
+    });
+  }
+
+  // Shows the player's own dice, recomputed locally from seed + secret.
+  function renderHand(g, seat, me) {
+    var box = $("#g-hand");
+    box.innerHTML = "";
+    if (!me) {
+      box.appendChild(el("p", { class: "muted", text: wallet.addr ? "You're not seated at this table." : "Connect your wallet to play." }));
+      return Promise.resolve(null);
+    }
+    if (!alive(me)) { box.appendChild(el("p", { class: "muted", text: "No dice left." })); return Promise.resolve(null); }
+    var hand = el("div", { class: "hand" });
+    box.appendChild(hand);
+    if (g.phase === "lobby") { hand.appendChild(el("span", { class: "muted", text: me.dice + " dice waiting for the first round." })); return Promise.resolve(null); }
+    if (!running(g)) return Promise.resolve(null);
+    var secret = getSecret(g.id, g.round);
+    if (!g.seed) {
+      for (var i = 0; i < me.dice; i++) hand.appendChild(el("span", { class: "cup", title: "not rolled yet" }));
+      hand.appendChild(el("span", { class: "hint", text: me.committed ? "Rolled. Dice appear once everyone has rolled." : "Roll to see your dice." }));
+      return Promise.resolve(null);
+    }
+    if (!secret) {
+      hand.appendChild(el("span", { class: "hint", text: "⚠️ This browser doesn't have your secret for this round (did you roll from another device?). You can't see or reveal your dice." }));
+      return Promise.resolve(null);
+    }
+    return sha256Hex(secret).then(function (h) {
+      if (h !== me.commit) {
+        hand.appendChild(el("span", { class: "hint", text: "⚠️ The secret stored here doesn't match your commitment for this round." }));
+        return null;
+      }
+      return rollDice(g.seed, secret, me.dice).then(function (faces) {
+        faces.slice().sort().forEach(function (f) { hand.appendChild(die(f, "roll")); });
+        return faces;
+      });
+    });
+  }
+
+  function renderActions(g, seat, me, hand) {
+    var box = $("#g-actions");
+    box.innerHTML = "";
+    clearInterval(countdownTimer);
+    var id = g.id;
+    var cmd = null;
+
+    if (!wallet.addr) {
+      box.appendChild(el("button", { class: "btn primary", text: "Connect Adena to play", onclick: function () { wallet.connect().then(showMe).catch(function () {}); } }));
+      return;
+    }
+
+    if (g.phase === "lobby") {
+      var row = el("div", { class: "bidder" });
+      if (seat < 0 && g.players.length < g.maxPlayers) {
+        row.appendChild(el("button", { class: "btn primary", text: g.stake ? "Join · " + gnot(g.stake) : "Join the table", onclick: function () { act("Joining", "Join", [id], g.stake).catch(function () {}); } }));
+        cmd = cliCmd("Join", [id], g.stake);
+      }
+      if (g.creator === wallet.addr) {
+        row.appendChild(el("button", { class: "btn primary", text: "Start the game", disabled: g.players.length < 2 ? "disabled" : false, onclick: function () { act("Starting", "Start", [id]).catch(function () {}); } }));
+        row.appendChild(el("button", { class: "btn", text: "Cancel table", onclick: function () { if (confirm("Cancel this table and refund everyone?")) act("Cancelling", "Cancel", [id]).catch(function () {}); } }));
+      } else if (seat >= 0) {
+        row.appendChild(el("button", { class: "btn", text: "Leave", onclick: function () { act("Leaving", "Leave", [id]).catch(function () {}); } }));
+      }
+      if (g.players.length < 2 && g.creator === wallet.addr) row.appendChild(el("span", { class: "hint", text: "Share this page's link with a friend so they can join." }));
+      box.appendChild(row);
+    } else if (running(g) && me && alive(me)) {
+      if (g.phase === "commit" && !me.committed) {
+        box.appendChild(el("button", {
+          class: "btn primary", text: "🎲 Roll my dice", onclick: function () {
+            var secret = ensureSecret(id, g.round);
+            sha256Hex(secret).then(function (h) { return act("Rolling", "Commit", [id, h]); }).catch(function () {});
+          },
+        }));
+        box.appendChild(el("span", { class: "hint", text: "Locks a random secret kept in this browser. Use the same browser until the round ends." }));
+      } else if (g.phase === "bidding" && g.turn === seat) {
+        box.appendChild(bidPicker(g, hand));
+        cmd = cliCmd("Bid", [id, "QTY", "FACE"]);
+      } else if (g.phase === "reveal" && !me.revealed) {
+        var secret = getSecret(id, g.round);
+        box.appendChild(el("button", {
+          class: "btn primary", text: "👁 Reveal my dice", disabled: secret ? false : "disabled",
+          onclick: function () { act("Revealing", "Reveal", [id, secret]).catch(function () {}); },
+        }));
+        if (secret) cmd = cliCmd("Reveal", [id, secret]);
+      } else {
+        box.appendChild(el("span", { class: "hint", text: "Nothing to do right now. The page updates by itself." }));
+      }
+    }
+
+    if (running(g)) {
+      var tline = el("div", { class: "bidder" });
+      var cd = el("span", { class: "hint" });
+      var tb = el("button", { class: "btn small", text: "Remove stalling gnomes", onclick: function () { act("Timing out", "Timeout", [id]).catch(function () {}); } });
+      var tick = function () {
+        var s = secsLeft(g);
+        cd.textContent = s > 0 ? "⏱ " + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") + " left for this step" : "⏱ Time's up for this step.";
+        tb.disabled = s > 0;
+      };
+      tick();
+      countdownTimer = setInterval(tick, 1000);
+      tline.appendChild(cd);
+      tline.appendChild(tb);
+      if (me && alive(me)) tline.appendChild(el("button", { class: "btn small", text: "Forfeit", onclick: function () { if (confirm("Give up this game? You lose your dice and your stake.")) act("Forfeiting", "Forfeit", [id]).catch(function () {}); } }));
+      box.appendChild(tline);
+    }
+
+    if (cmd) {
+      box.appendChild(el("details", { class: "cli" }, [el("summary", { text: "No Adena? Use gnokey" }), el("pre", { text: cmd })]));
+    }
+  }
+
+  function bidPicker(g, hand) {
+    var last = g.bids.length ? g.bids[g.bids.length - 1] : null;
+    var maxQ = g.diceInPlay;
+    function valid(q, f) { return !last || q > last.qty || (q === last.qty && f > last.face); }
+    function minFor(q) { for (var f = 1; f <= 6; f++) if (valid(q, f)) return f; return null; }
+    if (ui.qty == null || ui.qty < (last ? last.qty : 1)) ui.qty = last ? (last.face < 6 ? last.qty : last.qty + 1) : 1;
+    if (ui.qty > maxQ) ui.qty = maxQ;
+    if (ui.face == null && hand) {
+      // Suggest the face the player holds the most of (ones count for every face).
+      var best = null, bestN = -1;
+      for (var f = 2; f <= 6; f++) {
+        var n = hand.filter(function (x) { return x === f || x === 1; }).length;
+        if (n > bestN && valid(ui.qty, f)) { best = f; bestN = n; }
+      }
+      ui.face = best;
+    }
+    if (ui.face == null || !valid(ui.qty, ui.face)) ui.face = minFor(ui.qty) || 6;
+
+    var wrap = el("div", { class: "actions" });
+    var out = el("output", { text: String(ui.qty) });
+    var faces = el("div", { class: "faces" });
+    var odds = el("div", { class: "hint" });
+    var bidBtn = el("button", { class: "btn primary" });
+
+    function redraw() {
+      out.textContent = ui.qty;
+      faces.innerHTML = "";
+      for (var f = 1; f <= 6; f++) (function (f) {
+        var b = el("button", { type: "button", class: f === ui.face ? "sel" : "", title: "Face " + f, disabled: valid(ui.qty, f) ? false : "disabled", onclick: function () { ui.face = f; redraw(); } }, [die(f)]);
+        faces.appendChild(b);
+      })(f);
+      var canBid = valid(ui.qty, ui.face) && ui.qty <= maxQ;
+      bidBtn.disabled = !canBid;
+      bidBtn.textContent = "Bid " + ui.qty + " × " + ui.face;
+      if (hand) {
+        var mine = hand.filter(function (x) { return x === ui.face || (x === 1 && ui.face !== 1); }).length;
+        var others = g.diceInPlay - hand.length;
+        var p = ui.face === 1 ? 1 / 6 : 1 / 3;
+        var exp = mine + others * p;
+        odds.textContent = "You hold " + mine + ". With the " + others + " hidden dice, expect about " + exp.toFixed(1) + " on the table" + (ui.qty > exp + 0.5 ? " — that's a bluff!" : ".");
+      }
+    }
+    var qty = el("div", { class: "qty" }, [
+      el("button", { type: "button", text: "−", onclick: function () { if (ui.qty > 1) { ui.qty--; if (!valid(ui.qty, ui.face)) ui.face = minFor(ui.qty) || ui.face; redraw(); } } }),
+      out,
+      el("button", { type: "button", text: "+", onclick: function () { if (ui.qty < maxQ) { ui.qty++; if (!valid(ui.qty, ui.face)) ui.face = minFor(ui.qty) || ui.face; redraw(); } } }),
+    ]);
+    bidBtn.addEventListener("click", function () {
+      act("Bidding " + ui.qty + " × " + ui.face, "Bid", [g.id, ui.qty, ui.face]).then(function () { ui = { qty: null, face: null }; }).catch(function () {});
+    });
+    wrap.appendChild(el("div", { class: "bidder" }, [el("b", { text: "At least" }), qty, faces]));
+    wrap.appendChild(odds);
+    var row = el("div", { class: "bidder" }, [bidBtn]);
+    if (last) {
+      row.appendChild(el("button", { class: "btn danger", text: "LIAR! (" + last.qty + " × " + last.face + ")", onclick: function () { act("Calling liar", "Challenge", [g.id]).catch(function () {}); } }));
+    }
+    wrap.appendChild(row);
+    redraw();
+    return wrap;
+  }
+
+  // ---------------------------------------------------------------- boot
+  function boot() {
+    setNet(true);
+    netOk = null;
+    $("#net").textContent = CFG.chainId;
+    $("#realm-link").href = CFG.gnoweb + CFG.realm.replace(/^gno\.land/, "");
+    $("#connect").addEventListener("click", function () {
+      wallet.connect().then(showMe).catch(function (e) { if (e.message !== "no wallet") toast(e.message, true); });
+    });
+    // Reconnect silently if the site is already trusted in Adena.
+    if (window.LD_TEST_WALLET) wallet.connect().then(showMe);
+    else if (window.adena) {
+      window.adena.GetAccount().then(function (res) {
+        if (res && res.status === "success" && res.data && res.data.address) { wallet.addr = res.data.address; showMe(); }
+      }).catch(function () {});
+      if (window.adena.On) {
+        try { window.adena.On("changedAccount", function () { location.reload(); }); } catch (e) {}
+      }
+    }
+    window.addEventListener("hashchange", onRoute);
+    onRoute();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
+})();

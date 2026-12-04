@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Liar's Dice · Gnome Tavern</title>
+  <meta name="description" content="Liar's Dice (Perudo) fully on-chain on Gno.land, with hidden dice thanks to commit-reveal.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎲</text></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">
+      <span class="brand-dice" aria-hidden="true">🎲</span>
+      <span><b>Liar's Dice</b><small>at the Gnome Tavern</small></span>
+    </a>
+    <div class="wallet">
+      <span id="net" class="pill" title="Network"></span>
+      <button id="connect" class="btn">Connect Adena</button>
+      <span id="me" class="pill hidden"></span>
+    </div>
+  </header>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <main id="app">
+    <section class="loading">Pouring the ale…</section>
+  </main>
+
+  <footer class="foot">
+    <span>Every die is hidden with <b>commit-reveal</b> and checked on-chain.</span>
+    <a id="realm-link" target="_blank" rel="noopener">View the realm</a>
+    <a href="#/rules">Rules</a>
+  </footer>
+
+  <template id="tpl-home">
+    <section class="hero">
+      <div>
+        <h1>Bluff. Bid. Call the liar.</h1>
+        <p>The classic tavern dice game, played for real on Gno.land. Your dice are hidden from everyone,
+          including the blockchain, until someone shouts <b>liar!</b></p>
+      </div>
+      <div class="hero-dice" aria-hidden="true" id="hero-dice"></div>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <h2>Open a table</h2>
+        <form id="create" class="form">
+          <label>Table name <input name="name" maxlength="32" value="Gnome table" pattern="[A-Za-z0-9 '!.\-]{1,32}" required></label>
+          <div class="row">
+            <label>Players <select name="maxPlayers">
+              <option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option>
+            </select></label>
+            <label>Dice each <select name="startDice">
+              <option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option>
+            </select></label>
+          </div>
+          <div class="row">
+            <label>Turn timeout <select name="timeoutSec">
+              <option value="60">1 min</option><option value="180" selected>3 min</option>
+              <option value="600">10 min</option><option value="3600">1 hour</option><option value="86400">1 day</option>
+            </select></label>
+            <label>Stake (GNOT) <input name="stake" type="number" min="0" step="0.1" value="0"></label>
+          </div>
+          <button class="btn primary" type="submit">Open the table</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Tables</h2>
+        <div id="lists"><p class="muted">Loading tables…</p></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>🏆 Hall of fame</h2>
+      <div id="board"><p class="muted">Loading…</p></div>
+    </section>
+  </template>
+
+  <template id="tpl-rules">
+    <section class="card prose">
+      <h1>How to play</h1>
+      <ol>
+        <li><b>Roll.</b> At the start of every round, each gnome locks in a secret (one click). Your dice come from it, so only you can see them.</li>
+        <li><b>Bid.</b> On your turn, claim how many dice of a face are on the <i>whole table</i>: "at least five 4s". <b>Ones are wild</b>: they count for every face, except when the bid is on ones.</li>
+        <li><b>Raise or doubt.</b> The next gnome must raise (more dice, or the same number with a higher face) or call <b>liar!</b></li>
+        <li><b>Reveal.</b> After a call, everyone reveals. If the bid was true, the caller loses a die. If it was a lie, the bidder loses a die. The loser opens the next round.</li>
+        <li><b>Win.</b> Lose all your dice and you're out. The last gnome standing takes the whole pot.</li>
+      </ol>
+      <h2>Why can't anyone cheat?</h2>
+      <p>Blockchains are public, so dice can't simply be stored on-chain. Instead:</p>
+      <ul>
+        <li>You commit <code>sha256(secret)</code>. Your secret stays in this browser.</li>
+        <li>Once all commitments are in, the realm fixes a public <b>round seed</b> from every commitment plus the block height and time.</li>
+        <li>Your dice are <code>sha256(seed + ":" + secret)</code>. You can compute them; nobody else can.</li>
+        <li>You couldn't choose your dice: your secret was locked before the seed existed.</li>
+        <li>On reveal, the realm checks your secret against your commitment and recomputes every die itself.</li>
+        <li>Stalling doesn't help: after the turn timeout, anyone can remove a gnome who won't commit, play or reveal.</li>
+      </ul>
+      <p class="muted">Keep this browser for the whole game: your secret for the current round lives in it.</p>
+    </section>
+  </template>
+
+  <template id="tpl-game">
+    <section class="game">
+      <div class="game-head">
+        <a href="#/" class="back">← Tavern</a>
+        <h1 id="g-title"></h1>
+        <div id="g-meta" class="meta"></div>
+      </div>
+      <div id="g-banner" class="banner"></div>
+      <div class="table-wrap">
+        <div id="g-table" class="table"></div>
+      </div>
+      <div class="grid">
+        <div class="card" id="g-hand-card">
+          <h2>Your hand</h2>
+          <div id="g-hand"></div>
+          <div id="g-actions" class="actions"></div>
+        </div>
+        <div class="card">
+          <h2>Bids this round</h2>
+          <ol id="g-bids" class="bids"></ol>
+        </div>
+      </div>
+      <div class="card">
+        <h2>History</h2>
+        <div id="g-history"></div>
+      </div>
+    </section>
+  </template>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
