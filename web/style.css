@@ -22,8 +22,12 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
+/* Dark behind everything: iOS shows the html background below short pages and when overscrolling. */
+html { background-color: var(--bg); }
 body {
   min-height: 100vh;
+  min-height: 100dvh;
+  background-color: var(--bg);
   color: var(--parch);
   background:
     radial-gradient(ellipse at top, rgba(233, 162, 59, .12), transparent 60%),
