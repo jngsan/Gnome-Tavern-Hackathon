@@ -2,10 +2,22 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Liar's Dice · Gnome Tavern</title>
-  <meta name="description" content="Liar's Dice (Perudo) fully on-chain on Gno.land, with hidden dice thanks to commit-reveal.">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎲</text></svg>">
+  <meta name="description" content="Liar's Dice (Perudo) fully on-chain on Gno.land: bluff, bid and call the liar with dice hidden by commit-reveal. Play with the Adena wallet.">
+  <meta name="theme-color" content="#1b120c">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Liar's Dice · Gnome Tavern">
+  <meta property="og:title" content="Liar's Dice — bluff, bid and call the liar, on-chain">
+  <meta property="og:description" content="The classic tavern dice game on Gno.land. Your dice stay hidden thanks to commit-reveal, the realm checks every die.">
+  <meta property="og:url" content="https://jngsan.github.io/test01/">
+  <meta property="og:image" content="https://jngsan.github.io/test01/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Liar's Dice title with two dice on a dark wooden tavern background">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -15,22 +27,31 @@
       <span><b>Liar's Dice</b><small>at the Gnome Tavern</small></span>
     </a>
     <div class="wallet">
-      <span id="net" class="pill" title="Network"></span>
-      <button id="connect" class="btn">Connect Adena</button>
-      <span id="me" class="pill hidden"></span>
+      <span id="net" class="pill net" title="Network">…</span>
+      <button id="connect" class="btn" type="button">Connect Adena</button>
+      <button id="me" class="pill me hidden" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Wallet menu"></button>
+      <div id="me-menu" class="menu hidden" role="menu">
+        <button type="button" role="menuitem" id="copy-addr">Copy my address</button>
+        <button type="button" role="menuitem" id="disconnect">Disconnect</button>
+      </div>
     </div>
   </header>
 
-  <div id="toast" class="toast hidden" role="status"></div>
+  <div id="notice" class="notice hidden" role="alert"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <main id="app">
-    <section class="loading">Pouring the ale…</section>
+  <main id="app" tabindex="-1">
+    <section class="loading" aria-busy="true">Pouring the ale…</section>
+    <noscript><section class="card state"><h1>JavaScript needed</h1><p>Liar's Dice runs in your browser: please enable JavaScript to play.</p></section></noscript>
   </main>
 
   <footer class="foot">
-    <span>Every die is hidden with <b>commit-reveal</b> and checked on-chain.</span>
-    <a id="realm-link" target="_blank" rel="noopener">View the realm</a>
-    <a href="#/rules">Rules</a>
+    <p>Every die is hidden with <b>commit-reveal</b> and checked on-chain.</p>
+    <nav aria-label="Footer">
+      <a href="#/rules">Rules</a>
+      <a id="realm-link" target="_blank" rel="noopener">View the realm on Gno.land ↗</a>
+      <a href="https://github.com/jngsan/test01" target="_blank" rel="noopener">Source code ↗</a>
+    </nav>
   </footer>
 
   <template id="tpl-home">
@@ -43,11 +64,13 @@
       <div class="hero-dice" aria-hidden="true" id="hero-dice"></div>
     </section>
 
+    <section class="card help hidden" id="wallet-help" aria-labelledby="wallet-help-title"></section>
+
     <section class="grid">
       <div class="card">
-        <h2>Open a table</h2>
-        <form id="create" class="form">
-          <label>Table name <input name="name" maxlength="32" value="Gnome table" pattern="[A-Za-z0-9 '!.\-]{1,32}" required></label>
+        <h2 id="create-title">Open a table</h2>
+        <form id="create" class="form" aria-labelledby="create-title">
+          <label>Table name <input name="name" maxlength="32" value="Gnome table" pattern="[A-Za-z0-9 '!.\-]{1,32}" title="Letters, digits, spaces and - ' ! . (32 max)" autocomplete="off" required></label>
           <div class="row">
             <label>Players <select name="maxPlayers">
               <option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option>
@@ -61,8 +84,9 @@
               <option value="60">1 min</option><option value="180" selected>3 min</option>
               <option value="600">10 min</option><option value="3600">1 hour</option><option value="86400">1 day</option>
             </select></label>
-            <label>Stake (GNOT) <input name="stake" type="number" min="0" step="0.1" value="0"></label>
+            <label>Stake (GNOT) <input name="stake" type="number" inputmode="decimal" min="0" step="0.1" value="0" aria-describedby="stake-hint"></label>
           </div>
+          <p class="hint" id="stake-hint">Every gnome puts in the stake, the winner takes the pot. 0 = free game.</p>
           <button class="btn primary" type="submit">Open the table</button>
         </form>
       </div>
@@ -89,6 +113,15 @@
         <li><b>Reveal.</b> After a call, everyone reveals. If the bid was true, the caller loses a die. If it was a lie, the bidder loses a die. The loser opens the next round.</li>
         <li><b>Win.</b> Lose all your dice and you're out. The last gnome standing takes the whole pot.</li>
       </ol>
+      <h2>Tables</h2>
+      <ul>
+        <li>2 to 6 gnomes, 1 to 5 dice each. The host opens the table and starts the game once at least 2 gnomes are seated.</li>
+        <li><b>Stake</b> (optional): every gnome puts in the same amount of GNOT when sitting down. The realm holds the pot and pays the winner automatically. Leaving or cancelling before the start refunds the stake.</li>
+        <li><b>Turn timeout</b>: each step (rolling, bidding, revealing) has a deadline. After it, anyone can remove the gnomes who are stalling. Giving up (Forfeit) loses your dice and your stake.</li>
+        <li>Every action is a transaction: approve it in your wallet. Each one costs a tiny fee in GNOT.</li>
+      </ul>
+      <h2>Playing on a phone</h2>
+      <p>Adena is a browser extension on computers. On a phone, install the <b>Adena</b> app, open its built-in browser and go to this page: the wallet connects the same way.</p>
       <h2>Why can't anyone cheat?</h2>
       <p>Blockchains are public, so dice can't simply be stored on-chain. Instead:</p>
       <ul>
@@ -99,20 +132,20 @@
         <li>On reveal, the realm checks your secret against your commitment and recomputes every die itself.</li>
         <li>Stalling doesn't help: after the turn timeout, anyone can remove a gnome who won't commit, play or reveal.</li>
       </ul>
-      <p class="muted">Keep this browser for the whole game: your secret for the current round lives in it.</p>
+      <p class="muted">Keep the same browser for the whole round: your secret for the current round is stored in it, and you need it to reveal.</p>
     </section>
   </template>
 
   <template id="tpl-game">
     <section class="game">
       <div class="game-head">
-        <a href="#/" class="back">← Tavern</a>
+        <a href="#/" class="back">← Back to the tavern</a>
         <h1 id="g-title"></h1>
         <div id="g-meta" class="meta"></div>
       </div>
-      <div id="g-banner" class="banner"></div>
+      <div id="g-banner" class="banner" role="status" aria-live="polite"></div>
       <div class="table-wrap">
-        <div id="g-table" class="table"></div>
+        <div id="g-table" class="table" role="list" aria-label="Seats at the table"></div>
       </div>
       <div class="grid">
         <div class="card" id="g-hand-card">

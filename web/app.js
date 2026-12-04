@@ -64,7 +64,7 @@
     return Array.from(b).map(function (x) { return x.toString(16).padStart(2, "0"); }).join("");
   }
   function die(face, extra) {
-    var d = el("span", { class: "die f" + face + (extra ? " " + extra : ""), title: String(face), "aria-label": "die showing " + face });
+    var d = el("span", { class: "die f" + face + (extra ? " " + extra : ""), role: "img", "aria-label": "die showing " + face });
     for (var i = 0; i < 9; i++) d.appendChild(el("i"));
     return d;
   }
@@ -104,33 +104,58 @@
     netOk = ok;
     var n = $("#net");
     n.textContent = (CFG.chainId || "chain") + (ok ? " ●" : " offline");
-    n.className = "pill " + (ok ? "ok" : "bad");
+    n.className = "pill net " + (ok ? "ok" : "bad");
   }
 
   // ---------------------------------------------------------------- wallet
+  var IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+  var DISCONNECT_KEY = "ld-disconnected";
+  function adena() { return window.LD_TEST_WALLET ? null : window.adena; }
+
   var wallet = {
     addr: null,
+    chainId: null,
     available: function () { return !!(window.LD_TEST_WALLET || window.adena); },
+    // Ask Adena for the account; resolves to null if the site is not connected yet.
+    read: function () {
+      if (window.LD_TEST_WALLET) return window.LD_TEST_WALLET.connect().then(function (a) { return { address: a, chainId: CFG.chainId }; });
+      return adena().GetAccount().then(function (res) {
+        return res && res.status === "success" && res.data && res.data.address ? res.data : null;
+      });
+    },
     connect: function () {
-      if (window.LD_TEST_WALLET) {
-        return window.LD_TEST_WALLET.connect().then(function (a) { wallet.addr = a; return a; });
-      }
-      if (!window.adena) {
-        toast("Install the Adena wallet extension (adena.app), then reload.", true);
+      if (!wallet.available()) {
+        showWalletHelp(true);
         return Promise.reject(new Error("no wallet"));
       }
-      return window.adena.AddEstablish("Liar's Dice").then(function () {
-        return window.adena.GetAccount();
-      }).then(function (res) {
-        if (!res || res.status !== "success") throw new Error((res && res.message) || "Adena refused the connection");
-        wallet.addr = res.data.address;
-        if (res.data.chainId && res.data.chainId !== CFG.chainId && window.adena.SwitchNetwork) {
-          return window.adena.SwitchNetwork(CFG.chainId).then(function () { return wallet.addr; });
+      try { sessionStorage.removeItem(DISCONNECT_KEY); } catch (e) {}
+      var p = window.LD_TEST_WALLET ? Promise.resolve() : adena().AddEstablish("Liar's Dice").then(function (res) {
+        if (res && res.status === "failure" && !/already/i.test((res.type || "") + (res.message || ""))) {
+          throw new Error(/reject/i.test((res.type || "") + (res.message || "")) ? "Connection refused in Adena." : (res.message || "Adena refused the connection."));
         }
+      });
+      return p.then(wallet.read).then(function (acc) {
+        if (!acc) throw new Error("Unlock Adena and try again.");
+        wallet.addr = acc.address;
+        wallet.chainId = acc.chainId || CFG.chainId;
         return wallet.addr;
       });
     },
+    disconnect: function () {
+      wallet.addr = null;
+      wallet.chainId = null;
+      try { sessionStorage.setItem(DISCONNECT_KEY, "1"); } catch (e) {}
+    },
+    switchNetwork: function () {
+      return adena().SwitchNetwork(CFG.chainId).then(function (res) {
+        if (res && res.status === "failure") throw new Error(res.message || "Could not switch network. Add " + CFG.chainId + " in Adena's network settings.");
+        return wallet.read();
+      }).then(function (acc) { if (acc) wallet.chainId = acc.chainId; checkNetwork(); });
+    },
     call: function (func, args, sendUgnot) {
+      if (wallet.chainId && wallet.chainId !== CFG.chainId) {
+        return Promise.reject(new Error("Your wallet is on " + wallet.chainId + ". Switch it to " + CFG.chainId + " first."));
+      }
       var msg = {
         type: "/vm.m_call",
         value: {
@@ -142,9 +167,14 @@
         },
       };
       var req = { messages: [msg], gasFee: CFG.gasFee, gasWanted: CFG.gasWanted, memo: "" };
-      var p = window.LD_TEST_WALLET ? window.LD_TEST_WALLET.doContract(req) : window.adena.DoContract(req);
-      return p.then(function (res) {
+      var p = window.LD_TEST_WALLET ? window.LD_TEST_WALLET.doContract(req) : adena().DoContract(req);
+      // Never leave the interface locked if the wallet popup is closed without an answer.
+      var timeout = new Promise(function (_, rej) { setTimeout(function () { rej(new Error("No answer from the wallet. Try again.")); }, 180000); });
+      return Promise.race([p, timeout]).then(function (res) {
         if (!res || res.status !== "success") {
+          var kind = (res && (res.type || "")) + " " + (res && res.message || "");
+          if (/reject|cancel|denied/i.test(kind)) throw new Error("You rejected the transaction in your wallet.");
+          if (/insufficient|funds/i.test(kind)) throw new Error("Not enough GNOT in your wallet. Get test tokens at " + CFG.faucet.replace(/^https?:\/\//, "") + ".");
           var detail = res && (res.message || (res.data && (res.data.log || res.data.message)));
           throw new Error(cleanErr(detail || "transaction failed"));
         }
@@ -152,6 +182,57 @@
       });
     },
   };
+
+  function checkNetwork() {
+    var n = $("#notice");
+    if (wallet.addr && wallet.chainId && wallet.chainId !== CFG.chainId) {
+      n.innerHTML = "";
+      n.appendChild(el("span", { text: "Your Adena wallet is on " + wallet.chainId + ". This game runs on " + CFG.chainId + " (Onyx testnet)." }));
+      if (adena() && adena().SwitchNetwork) {
+        n.appendChild(el("button", { class: "btn small", type: "button", text: "Switch to " + CFG.chainId, onclick: function () {
+          wallet.switchNetwork().catch(function (e) { toast(e.message, true); });
+        } }));
+      }
+      n.classList.remove("hidden");
+    } else {
+      n.classList.add("hidden");
+    }
+  }
+
+  // Explains how to get a wallet: install link on desktop, Adena app browser on phones.
+  function showWalletHelp(scroll) {
+    var box = $("#wallet-help");
+    if (!box) {
+      toast(IS_MOBILE ? "Open this page in the Adena app's browser to play." : "Install the Adena wallet extension to play.", true);
+      return;
+    }
+    box.innerHTML = "";
+    box.appendChild(el("h2", { id: "wallet-help-title", text: IS_MOBILE ? "📱 Playing on a phone" : "👛 You need a Gno.land wallet" }));
+    if (IS_MOBILE) {
+      box.appendChild(el("p", { text: "Adena is a browser extension on computers. On a phone, use the Adena app's built-in browser:" }));
+      box.appendChild(el("ol", null, [
+        el("li", { text: "Install the Adena app (App Store or Google Play) and create a wallet." }),
+        el("li", { text: "In the app, switch the network to Onyx (onyx-1) and get free test GNOT from the faucet." }),
+        el("li", { text: "Open the app's browser tab and go to " + location.host + location.pathname + "." }),
+      ]));
+    } else {
+      box.appendChild(el("p", { text: "You can watch every table without a wallet. To play, install Adena, switch it to the Onyx testnet (onyx-1) and grab free test GNOT from the faucet." }));
+    }
+    var row = el("div", { class: "bidder" });
+    row.appendChild(el("a", { class: "btn primary", href: "https://adena.app", target: "_blank", rel: "noopener", text: IS_MOBILE ? "Get the Adena app ↗" : "Install Adena ↗" }));
+    row.appendChild(el("a", { class: "btn", href: CFG.faucet, target: "_blank", rel: "noopener", text: "Free test GNOT ↗" }));
+    if (IS_MOBILE) row.appendChild(el("button", { class: "btn", type: "button", text: "Copy this page's link", onclick: function () { copyText(location.href.split("#")[0], "Link copied"); } }));
+    box.appendChild(row);
+    box.classList.remove("hidden");
+    if (scroll) box.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  function copyText(text, done) {
+    var ok = function () { toast(done); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(ok, function () { toast(text, false, 9000); });
+    else toast(text, false, 9000);
+  }
+
   function cleanErr(s) {
     s = String(s);
     var m = s.match(/(?:panic|Exception|msg):?\s*([^\n]+)/i);
@@ -170,6 +251,7 @@
   var busy = false;
   function act(label, func, args, send) {
     if (busy) return Promise.resolve();
+    if (!wallet.available()) { showWalletHelp(true); return Promise.reject(new Error("no wallet")); }
     var go = wallet.addr ? Promise.resolve() : wallet.connect().then(showMe);
     busy = true;
     document.body.classList.add("busy");
@@ -180,7 +262,7 @@
       toast(label + " ✓");
       return res;
     }).catch(function (e) {
-      toast(label + " failed: " + e.message, true);
+      if (e.message !== "no wallet") toast(label + " failed: " + e.message, true);
       throw e;
     }).finally(function () {
       busy = false;
@@ -192,9 +274,21 @@
   function showMe() {
     var me = $("#me");
     me.textContent = "🧙 " + short(wallet.addr);
-    me.title = wallet.addr;
+    me.setAttribute("aria-label", "Connected as " + wallet.addr + ". Open wallet menu");
     me.classList.remove("hidden");
     $("#connect").classList.add("hidden");
+    var help = $("#wallet-help");
+    if (help) help.classList.add("hidden");
+    checkNetwork();
+    lastSig = "";
+    refresh();
+  }
+  function showDisconnected() {
+    $("#me").classList.add("hidden");
+    $("#me-menu").classList.add("hidden");
+    $("#connect").classList.remove("hidden");
+    checkNetwork();
+    lastSig = "";
     refresh();
   }
 
@@ -214,6 +308,14 @@
     return s;
   }
 
+  // Forget the secrets of a finished game (they were revealed or are useless now).
+  function purgeSecrets(gameId) {
+    try {
+      var prefix = ["ld", CFG.realm, gameId, ""].join("|");
+      Object.keys(localStorage).forEach(function (k) { if (k.indexOf(prefix) === 0) localStorage.removeItem(k); });
+    } catch (e) {}
+  }
+
   // ---------------------------------------------------------------- routing
   var route = { name: "home" };
   var pollTimer = null;
@@ -223,32 +325,57 @@
     var m = h.match(/^\/game\/(\d+)/);
     if (m) return { name: "game", id: +m[1] };
     if (h === "/rules") return { name: "rules" };
-    return { name: "home" };
+    if (h === "" || h === "/") return { name: "home" };
+    return { name: "notfound" };
   }
   function mount(tplId) {
     var app = $("#app");
     app.innerHTML = "";
     app.appendChild($(tplId).content.cloneNode(true));
   }
+  var firstRoute = true;
   function onRoute() {
     route = parseRoute();
     lastSig = "";
     ui = { qty: null, face: null };
-    if (route.name === "home") { mount("#tpl-home"); initHome(); }
-    else if (route.name === "rules") { mount("#tpl-rules"); }
-    else { mount("#tpl-game"); }
+    current = null;
+    clearInterval(countdownTimer);
+    if (route.name === "home") { mount("#tpl-home"); initHome(); document.title = "Liar's Dice · Gnome Tavern"; }
+    else if (route.name === "rules") { mount("#tpl-rules"); document.title = "How to play · Liar's Dice"; }
+    else if (route.name === "game") { mount("#tpl-game"); document.title = "Table #" + route.id + " · Liar's Dice"; }
+    else {
+      document.title = "Page not found · Liar's Dice";
+      showState("Page not found", "This page doesn't exist in the tavern.", null);
+    }
+    if (!firstRoute) { window.scrollTo(0, 0); $("#app").focus({ preventScroll: true }); }
+    firstRoute = false;
     refresh();
+  }
+  // Full-page message (not found, network error) with a heading and actions.
+  function showState(title, text, retry) {
+    var app = $("#app");
+    app.innerHTML = "";
+    var card = el("section", { class: "card state" }, [
+      el("h1", { text: title }),
+      el("p", { text: text }),
+    ]);
+    var row = el("div", { class: "bidder", style: "justify-content:center" });
+    if (retry) row.appendChild(el("button", { class: "btn primary", type: "button", text: "Try again", onclick: retry }));
+    row.appendChild(el("a", { class: "btn", href: "#/", text: "Back to the tavern" }));
+    card.appendChild(row);
+    app.appendChild(card);
   }
   function refresh() {
     clearTimeout(pollTimer);
     var p = route.name === "home" ? loadHome() : route.name === "game" ? loadGame(route.id) : Promise.resolve();
-    p.catch(function (e) { console.warn(e); }).finally(function () {
+    p.catch(function () { /* shown in the page */ }).finally(function () {
       pollTimer = setTimeout(refresh, POLL_MS);
     });
   }
 
   // ---------------------------------------------------------------- home
   function initHome() {
+    if (!wallet.available()) showWalletHelp(false);
     var hd = $("#hero-dice");
     [6, 1, 4].forEach(function (f, i) {
       var d = die(f, "roll");
@@ -285,8 +412,12 @@
       renderLists(r[0]);
       renderBoard(r[1]);
     }).catch(function (e) {
-      var l = $("#lists");
-      if (l) l.innerHTML = '<p class="muted">Could not reach ' + CFG.rpc + " (" + e.message + ").</p>";
+      var msg = "Can't reach the Gno.land network right now (" + CFG.rpc.replace(/^https?:\/\//, "") + "). Retrying every few seconds…";
+      ["#lists", "#board"].forEach(function (sel) {
+        var b = $(sel);
+        if (b && !b.querySelector("ul, table")) { b.innerHTML = ""; b.appendChild(el("p", { class: "muted", role: "status", text: msg })); }
+      });
+      lastSig = "";
       throw e;
     });
   }
@@ -344,12 +475,15 @@
     var box = $("#board");
     if (!list.length) { box.innerHTML = '<p class="muted">No game finished yet. Be the first legend.</p>'; return; }
     var t = el("table", { class: "lb" });
-    t.appendChild(el("tr", null, ["#", "Gnome", "Wins", "Played", "Liars caught", "Caught lying", "Won"].map(function (h) { return el("th", { text: h }); })));
+    var cols = [["#", ""], ["Gnome", "addr"], ["Wins", "num"], ["Played", "num opt"], ["Liars caught", "num"], ["Caught lying", "num opt"], ["Won", "num opt"]];
+    t.appendChild(el("caption", { class: "sr-only", text: "Best players" }));
+    t.appendChild(el("tr", null, cols.map(function (c) { return el("th", { text: c[0], class: c[1], scope: "col" }); })));
     list.forEach(function (s, i) {
-      t.appendChild(el("tr", null, [
+      var cells = [
         (["🥇", "🥈", "🥉"][i] || String(i + 1)), short(s.addr) + (s.addr === wallet.addr ? " (you)" : ""),
         String(s.wins), String(s.played), String(s.caughtLiars), String(s.caught), gnot(s.earned),
-      ].map(function (c) { return el("td", { text: c }); })));
+      ];
+      t.appendChild(el("tr", null, cells.map(function (c, k) { return el("td", { text: c, class: cols[k][1], title: k === 1 ? s.addr : null }); })));
     });
     box.innerHTML = "";
     box.appendChild(t);
@@ -362,15 +496,23 @@
   var current = null;
 
   function loadGame(id) {
+    if (current && current.id !== id) current = null;
     return qeval("GameJSON(" + id + ")").then(function (g) {
       if (route.name !== "game" || route.id !== id) return;
-      if (!g) { $("#app").innerHTML = '<section class="card"><h2>No such table</h2><a href="#/">Back to the tavern</a></section>'; return; }
+      if (!g) { showState("No table #" + id, "There is no table with this number in the tavern.", null); route = { name: "gone" }; return; }
       clockOffset = g.now - Date.now() / 1000;
       var sig = JSON.stringify(g, function (k, v) { return k === "now" ? undefined : v; }) + wallet.addr;
       if (sig === lastSig) return;
       lastSig = sig;
       current = g;
+      if (g.phase === "finished" || g.phase === "cancelled") purgeSecrets(g.id);
       return renderGame(g);
+    }).catch(function (e) {
+      if (route.name === "game" && route.id === id && !current) {
+        showState("Can't reach Gno.land", "The Gno.land network isn't answering right now, so this table can't be loaded. The page retries by itself every few seconds.", function () { onRoute(); });
+        lastSig = "";
+      }
+      throw e;
     });
   }
 
@@ -386,13 +528,13 @@
   function renderGame(g) {
     var seat = mySeat(g);
     var me = seat >= 0 ? g.players[seat] : null;
-    document.title = "Liar's Dice · #" + g.id + " " + g.name;
+    document.title = "Table #" + g.id + " " + g.name + " · Liar's Dice";
     $("#g-title").textContent = "#" + g.id + " " + g.name;
     var meta = $("#g-meta");
     meta.innerHTML = "";
     [
       g.phase === "lobby" ? "Lobby" : g.phase === "finished" ? "Finished" : g.phase === "cancelled" ? "Cancelled" : "Round " + g.round + " · " + g.phase,
-      "Stake " + gnot(g.stake), g.phase === "finished" && g.stake ? "Pot paid out" : "Pot " + gnot(g.pot), g.diceInPlay + " dice on the table", "Timeout " + g.timeoutSec + "s",
+      "Stake " + gnot(g.stake), g.phase === "finished" && g.stake ? "Pot paid out" : "Pot " + gnot(g.pot), g.diceInPlay + (g.diceInPlay === 1 ? " die" : " dice") + " on the table", "Timeout " + g.timeoutSec + "s",
     ].forEach(function (t) { meta.appendChild(el("span", { class: "pill", text: t })); });
 
     renderTable(g, seat);
@@ -426,7 +568,7 @@
     }
     b.className = cls;
     b.textContent = txt;
-    document.title = (cls.indexOf("turn") >= 0 ? "● Your move — " : "") + "Liar's Dice · #" + g.id;
+    document.title = (cls.indexOf("turn") >= 0 ? "● Your move · " : "") + "Table #" + g.id + " " + g.name + " · Liar's Dice";
   }
 
   function renderTable(g, seat) {
@@ -438,8 +580,8 @@
       if (i === seat) cls += " me";
       if (!alive(p)) cls += " out";
       if ((g.phase === "bidding" && g.turn === i) || (g.phase === "lobby" && false)) cls += " turn";
-      var cups = el("div", { class: "cups" });
-      for (var k = 0; k < p.dice; k++) cups.appendChild(el("span", { class: "cup", title: "hidden die" }));
+      var cups = el("div", { class: "cups", role: "img", "aria-label": p.dice ? p.dice + " hidden " + (p.dice > 1 ? "dice" : "die") : "no dice left" });
+      for (var k = 0; k < p.dice; k++) cups.appendChild(el("span", { class: "cup" }));
       var status = "";
       if (p.eliminated) status = p.forfeited ? "💤 removed" : "☠️ out of dice";
       else if (g.phase === "finished" && g.winner === i) status = "👑 winner";
@@ -450,7 +592,7 @@
       var lastBid = null;
       g.bids.forEach(function (b) { if (b.seat === i) lastBid = b; });
       if (g.phase === "bidding" && lastBid && g.turn !== i) status = "said " + lastBid.qty + " × " + lastBid.face;
-      t.appendChild(el("div", { class: cls }, [
+      t.appendChild(el("div", { class: cls, role: "listitem", "aria-current": cls.indexOf("turn") >= 0 ? "true" : null }, [
         el("div", { class: "avatar", text: avatars[i % avatars.length] }),
         el("div", { class: "who", text: short(p.addr), title: p.addr }),
         cups,
@@ -543,7 +685,12 @@
     var cmd = null;
 
     if (!wallet.addr) {
-      box.appendChild(el("button", { class: "btn primary", text: "Connect Adena to play", onclick: function () { wallet.connect().then(showMe).catch(function () {}); } }));
+      if (wallet.available()) {
+        box.appendChild(el("button", { class: "btn primary", type: "button", text: "Connect Adena to play", onclick: function () { wallet.connect().then(showMe).catch(function (e) { if (e.message !== "no wallet") toast(e.message, true); }); } }));
+      } else {
+        box.appendChild(el("p", { class: "hint", text: IS_MOBILE ? "To play from a phone, open this page in the Adena app's built-in browser." : "To play, install the Adena wallet extension and reload this page." }));
+        box.appendChild(el("div", { class: "bidder" }, [el("a", { class: "btn primary", href: "https://adena.app", target: "_blank", rel: "noopener", text: IS_MOBILE ? "Get the Adena app ↗" : "Install Adena ↗" })]));
+      }
       return;
     }
 
@@ -579,7 +726,7 @@
           class: "btn primary", text: "👁 Reveal my dice", disabled: secret ? false : "disabled",
           onclick: function () { act("Revealing", "Reveal", [id, secret]).catch(function () {}); },
         }));
-        if (secret) cmd = cliCmd("Reveal", [id, secret]);
+        if (secret) cmd = cliCmd("Reveal", [id, "YOUR_SECRET"]);
       } else {
         box.appendChild(el("span", { class: "hint", text: "Nothing to do right now. The page updates by itself." }));
       }
@@ -670,22 +817,46 @@
 
   // ---------------------------------------------------------------- boot
   function boot() {
-    setNet(true);
-    netOk = null;
     $("#net").textContent = CFG.chainId;
     $("#realm-link").href = CFG.gnoweb + CFG.realm.replace(/^gno\.land/, "");
     $("#connect").addEventListener("click", function () {
       wallet.connect().then(showMe).catch(function (e) { if (e.message !== "no wallet") toast(e.message, true); });
     });
-    // Reconnect silently if the site is already trusted in Adena.
-    if (window.LD_TEST_WALLET) wallet.connect().then(showMe);
-    else if (window.adena) {
-      window.adena.GetAccount().then(function (res) {
-        if (res && res.status === "success" && res.data && res.data.address) { wallet.addr = res.data.address; showMe(); }
+    var me = $("#me"), menu = $("#me-menu");
+    function closeMenu() { menu.classList.add("hidden"); me.setAttribute("aria-expanded", "false"); }
+    me.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      var open = menu.classList.toggle("hidden") === false;
+      me.setAttribute("aria-expanded", String(open));
+      if (open) menu.querySelector("button").focus();
+    });
+    document.addEventListener("click", function (ev) { if (!menu.contains(ev.target)) closeMenu(); });
+    document.addEventListener("keydown", function (ev) { if (ev.key === "Escape" && !menu.classList.contains("hidden")) { closeMenu(); me.focus(); } });
+    $("#copy-addr").addEventListener("click", function () { closeMenu(); copyText(wallet.addr, "Address copied"); });
+    $("#disconnect").addEventListener("click", function () { closeMenu(); wallet.disconnect(); showDisconnected(); toast("Disconnected. Your wallet stays installed; you can reconnect any time."); });
+
+    var disconnected = false;
+    try { disconnected = sessionStorage.getItem(DISCONNECT_KEY) === "1"; } catch (e) {}
+    // Reconnect silently if the site is already trusted in the wallet.
+    if (wallet.available() && !disconnected) {
+      wallet.read().then(function (acc) {
+        if (acc) { wallet.addr = acc.address; wallet.chainId = acc.chainId || CFG.chainId; showMe(); }
       }).catch(function () {});
-      if (window.adena.On) {
-        try { window.adena.On("changedAccount", function () { location.reload(); }); } catch (e) {}
-      }
+    }
+    var a = adena();
+    if (a && a.On) {
+      try {
+        a.On("changedAccount", function () {
+          wallet.read().then(function (acc) {
+            if (acc && wallet.addr) { wallet.addr = acc.address; wallet.chainId = acc.chainId || wallet.chainId; showMe(); toast("Switched to " + short(acc.address)); }
+            else if (!acc) { wallet.disconnect(); showDisconnected(); }
+          }).catch(function () {});
+        });
+        a.On("changedNetwork", function (net) {
+          wallet.chainId = typeof net === "string" ? net : (net && (net.chainId || net.networkId)) || wallet.chainId;
+          wallet.read().then(function (acc) { if (acc) wallet.chainId = acc.chainId || wallet.chainId; checkNetwork(); }).catch(function () { checkNetwork(); });
+        });
+      } catch (e) {}
     }
     window.addEventListener("hashchange", onRoute);
     onRoute();
