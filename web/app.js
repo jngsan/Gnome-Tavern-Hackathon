@@ -571,10 +571,59 @@
     document.title = (cls.indexOf("turn") >= 0 ? "● Your move · " : "") + "Table #" + g.id + " " + g.name + " · Liar's Dice";
   }
 
+  var AVATARS = ["🧙", "🧝", "🧌", "🧚", "🧞", "🧛"];
+  function token(i, small) {
+    return el("span", { class: "token" + (small ? " sm" : ""), "aria-hidden": "true", text: AVATARS[i % AVATARS.length] });
+  }
+  // "3 × ⚄": a quantity and a die face, used for bids everywhere.
+  function bidLabel(qty, face, size) {
+    var d = die(face);
+    if (size) d.style.setProperty("--s", size + "px");
+    return el("span", { class: "bidl" }, [el("span", { class: "q", text: qty + " ×" }), d]);
+  }
+
+  // The middle of the felt: what the whole table is looking at right now.
+  function renderCenter(g, seat) {
+    var c = $("#g-center");
+    c.innerHTML = "";
+    var last = g.bids.length ? g.bids[g.bids.length - 1] : null;
+    var label = "", body = null, sub = "";
+    if (g.phase === "lobby") {
+      label = "Waiting for gnomes";
+      body = el("span", { class: "big", text: g.players.length + " / " + g.maxPlayers });
+      sub = "seated · " + g.startDice + (g.startDice > 1 ? " dice" : " die") + " each";
+    } else if (g.phase === "commit") {
+      label = "Round " + g.round;
+      body = el("span", { class: "big", text: "Shaking the cups…" });
+      sub = g.players.filter(function (p) { return alive(p) && p.committed; }).length + " of " + g.players.filter(alive).length + " rolled";
+    } else if (g.phase === "bidding") {
+      label = last ? "Current bid" : "Round " + g.round;
+      body = last ? bidLabel(last.qty, last.face, 46) : el("span", { class: "big", text: "Opening bid…" });
+      sub = last ? "by " + (last.seat === seat ? "you" : short(g.players[last.seat].addr)) : g.diceInPlay + " dice under the cups";
+    } else if (g.phase === "reveal") {
+      label = "Liar!";
+      body = last ? bidLabel(last.qty, last.face, 46) : null;
+      sub = "called by " + (g.challenger === seat ? "you" : short(g.players[g.challenger].addr)) + " · lift the cups";
+      c.className = "center liar";
+    } else if (g.phase === "finished") {
+      label = "Winner";
+      body = el("span", { class: "big" + (g.winner >= 0 && g.winner !== seat ? " addr" : ""), text: g.winner >= 0 ? "👑 " + (g.winner === seat ? "You" : short(g.players[g.winner].addr)) : "Nobody" });
+      sub = g.stake ? "takes " + gnot(g.stake * g.players.length) : "";
+    } else {
+      label = "Closed";
+      body = el("span", { class: "big", text: "Table cancelled" });
+    }
+    if (g.phase !== "reveal") c.className = "center";
+    c.appendChild(el("span", { class: "label", text: label }));
+    if (body) c.appendChild(body);
+    if (sub) c.appendChild(el("span", { class: "sub", text: sub }));
+    if (g.stake && g.phase !== "finished" && g.phase !== "cancelled") c.appendChild(el("span", { class: "potchip", text: "Pot " + gnot(g.pot) }));
+  }
+
   function renderTable(g, seat) {
+    renderCenter(g, seat);
     var t = $("#g-table");
     t.innerHTML = "";
-    var avatars = ["🧙", "🧝", "🧌", "🧚", "🧞", "🧛"];
     g.players.forEach(function (p, i) {
       var cls = "seat";
       if (i === seat) cls += " me";
@@ -591,22 +640,44 @@
       else if (g.phase === "lobby" && p.addr === g.creator) status = "🍺 host";
       var lastBid = null;
       g.bids.forEach(function (b) { if (b.seat === i) lastBid = b; });
-      if (g.phase === "bidding" && lastBid && g.turn !== i) status = "said " + lastBid.qty + " × " + lastBid.face;
+      var statusEl = el("div", { class: "status", text: status });
+      if (g.phase === "bidding" && lastBid && g.turn !== i && !p.eliminated) {
+        statusEl = el("div", { class: "status", "aria-label": "said " + lastBid.qty + " times " + lastBid.face }, ["said ", bidLabel(lastBid.qty, lastBid.face, 20)]);
+      }
       t.appendChild(el("div", { class: cls, role: "listitem", "aria-current": cls.indexOf("turn") >= 0 ? "true" : null }, [
-        el("div", { class: "avatar", text: avatars[i % avatars.length] }),
+        el("div", { class: "avatar" }, [token(i)]),
         el("div", { class: "who", text: short(p.addr), title: p.addr }),
+        i === seat ? el("div", { class: "you", text: "you" }) : null,
         cups,
-        el("div", { class: "status", text: status }),
+        statusEl,
       ]));
     });
+    // Empty chairs while the table fills up.
+    if (g.phase === "lobby") {
+      for (var k = g.players.length; k < g.maxPlayers; k++) {
+        t.appendChild(el("div", { class: "seat-free", role: "listitem" }, [
+          el("div", { class: "avatar" }, [el("span", { class: "token empty", "aria-hidden": "true", text: "+" })]),
+          el("div", { class: "who", text: "free seat" }),
+        ]));
+      }
+    }
   }
 
   function renderBids(g) {
     var ol = $("#g-bids");
     ol.innerHTML = "";
-    if (!g.bids.length) { ol.appendChild(el("li", { class: "muted", text: g.phase === "bidding" ? "No bid yet." : "—" })); return; }
+    ol.classList.toggle("empty", !g.bids.length);
+    if (!g.bids.length) {
+      ol.appendChild(el("li", { class: "muted", text: g.phase === "bidding" ? "No bid yet. The first gnome opens." : g.phase === "lobby" ? "Bids appear here once the game starts." : "No bid in this round." }));
+      return;
+    }
+    var me = mySeat(g);
     g.bids.forEach(function (b) {
-      ol.appendChild(el("li", null, [short(g.players[b.seat].addr) + ": " + b.qty + " ×", die(b.face)]));
+      ol.appendChild(el("li", null, [
+        token(b.seat, true),
+        el("span", { class: "by", text: b.seat === me ? "You" : short(g.players[b.seat].addr) }),
+        bidLabel(b.qty, b.face),
+      ]));
     });
   }
 
@@ -618,23 +689,26 @@
       var r = el("div", { class: "round" });
       if (o.kind === "challenge") {
         var lie = o.loser === o.bid.seat;
+        r.appendChild(el("div", { class: "round-head" }, [
+          el("span", { class: "rn", text: "Round " + o.round }),
+          el("span", { class: "verdict " + (lie ? "lie" : "true"), text: lie ? "Lie" : "True" }),
+        ]));
         r.appendChild(el("div", null, [
-          el("b", { text: "Round " + o.round + ": " }),
           short(g.players[o.challenger].addr) + " called liar on " + o.bid.qty + " × ",
           die(o.bid.face), " by " + short(g.players[o.bid.seat].addr) + ". ",
           el("b", { text: o.count + " found, " + (lie ? "it was a lie!" : "the bid was true.") }),
           " " + short(g.players[o.loser].addr) + " loses a die.",
         ]));
         o.seats.forEach(function (s, k) {
-          var row = el("div", { class: "faces-row" }, [el("code", { text: short(g.players[s].addr) })]);
+          var row = el("div", { class: "faces-row" + (s === o.loser ? " loser" : "") }, [token(s, true), el("code", { text: short(g.players[s].addr) })]);
           o.faces[k].forEach(function (f) {
-            row.appendChild(die(f, (f === o.bid.face || (f === 1 && o.bid.face !== 1)) ? "hit" : ""));
+            row.appendChild(die(f, (f === o.bid.face || (f === 1 && o.bid.face !== 1)) ? "hit" : "miss"));
           });
           r.appendChild(row);
         });
       } else {
+        r.appendChild(el("div", { class: "round-head" }, [el("span", { class: "rn", text: "Round " + o.round })]));
         r.appendChild(el("div", null, [
-          el("b", { text: "Round " + o.round + ": " }),
           o.out.map(function (s) { return short(g.players[s].addr); }).join(", ") + (o.kind === "timeout" ? " removed for stalling." : " gave up."),
         ]));
       }
